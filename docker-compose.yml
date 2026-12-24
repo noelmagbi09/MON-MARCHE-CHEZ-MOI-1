@@ -1,0 +1,54 @@
+# LE MARCHÉ CHEZ MOI — services d'infrastructure locaux (PostgreSQL + Redis)
+# Usage : docker compose up -d postgres redis
+# Docker n'est pas requis pour scaffolder le code ; il sert à exécuter la base.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lmcm-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lmcm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-lmcm}
+    ports:
+      - "5432:5432"
+    volumes:
+      - lmcm-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lmcm}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: lmcm-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - lmcm-redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Recherche optionnelle (activée à l'étape évolutive de la TRD, section 10).
+  meilisearch:
+    image: getmeili/meilisearch:v1.10
+    container_name: lmcm-meili
+    restart: unless-stopped
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-a-sample-master-key-change-me}
+      MEILI_ENV: development
+    ports:
+      - "7700:7700"
+    volumes:
+      - lmcm-meildata:/meili_data
+
+volumes:
+  lmcm-pgdata:
+  lmcm-redisdata:
+  lmcm-meildata:

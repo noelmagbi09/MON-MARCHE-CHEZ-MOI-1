@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+.npm
+
+# Prisma generated client (regenerated locally)
+# Keep the schema tracked; the generated client is not committed.
+apps/api/node_modules/.prisma/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Tests / coverage
+coverage/
+.playwright/
+
+# Local data
+*.sqlite
+*.db
