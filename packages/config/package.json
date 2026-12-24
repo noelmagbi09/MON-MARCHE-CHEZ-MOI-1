@@ -1,0 +1,13 @@
+{
+  "name": "@lmcm/config",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Configuration partagée (Prettier, ESLint) pour le monorepo LE MARCHÉ CHEZ MOI.",
+  "files": [
+    "prettier.config.js",
+    "eslint.base.js"
+  ],
+  "devDependencies": {
+    "prettier": "^3.3.3"
+  }
+}

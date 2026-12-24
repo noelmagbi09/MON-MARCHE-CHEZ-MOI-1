@@ -1,0 +1,39 @@
+{
+  "name": "le-marche-chez-moi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LE MARCHÉ CHEZ MOI — plateforme e-commerce multi-catégories (Côte d'Ivoire). Monorepo Next.js + NestJS + Prisma.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm run start:dev --workspace apps/api",
+    "dev:web": "npm run dev --workspace apps/web",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:api": "npm run test --workspace apps/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,md,prisma}\"",
+    "prisma:generate": "npm run prisma:generate --workspace apps/api",
+    "prisma:validate": "npm run prisma:validate --workspace apps/api",
+    "prisma:migrate": "npm run prisma:migrate --workspace apps/api",
+    "prisma:migrate:deploy": "npm run prisma:migrate:deploy --workspace apps/api",
+    "prisma:studio": "npm run prisma:studio --workspace apps/api",
+    "db:up": "docker compose up -d postgres redis",
+    "db:down": "docker compose down"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.1",
+    "prettier": "^3.3.3",
+    "typescript": "^5.6.3"
+  },
+  "dependencies": {},
+  "overrides": {
+    "prisma": "5.22.0"
+  }
+}

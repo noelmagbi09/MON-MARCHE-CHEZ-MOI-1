@@ -1,0 +1,1232 @@
+// ---------------------------------------------------------------------------
+// LE MARCHÉ CHEZ MOI — Schéma Prisma (source de vérité des données)
+// TRD §3 (PostgreSQL + Prisma), §7 (Modèle de données), §22 (règles développeur)
+//
+// Conventions :
+//   - Les montants monétaires sont stockés en unités mineures ENTIÈRES (ex. XOF
+//     n'a pas de décimales -> Int). Aucun calcul sur flottant binaire.
+//   - Les noms de champs suivent les conventions Prisma (camelCase); les noms
+//     d'entités de la TRD sont indicatifs.
+//   - Les mouvements de stock sont "append-only" : une correction génère un
+//     mouvement compensatoire, jamais un effacement (TRD §7.4).
+//   - Aucun mot de passe / secret n'est stocké en clair.
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ===========================================================================
+// ENUMS
+// ===========================================================================
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  INVITED
+  DELETED
+}
+
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum CategoryStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum BrandStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ProductStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum VariantSaleMode {
+  UNIT // à la pièce
+  WEIGHT // au poids (g, kg)
+  VOLUME // au volume (ml, L)
+  PACK // conditionnement (pack, lot, caisse...)
+  CUSTOM
+}
+
+enum DeliveryMode {
+  HOME
+  BUSINESS
+  PICKUP_POINT
+  STORE_PICKUP
+}
+
+enum OrderStatus {
+  DRAFT
+  PENDING_PAYMENT
+  CONFIRMED
+  PREPARING
+  READY
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  PAID
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentProvider {
+  ORANGE_MONEY
+  MTN_MOMO
+  MOOV_MONEY
+  WAVE
+  CARD_VISA
+  CARD_MASTER
+  PAYPAL
+  CASH_ON_DELIVERY
+  BANK_TRANSFER
+}
+
+enum PromotionType {
+  PERCENTAGE
+  FIXED_AMOUNT
+  BOGO
+  FREE_SHIPPING
+  X_FOR_Y
+}
+
+enum CouponStatus {
+  ACTIVE
+  INACTIVE
+  EXHAUSTED
+  EXPIRED
+}
+
+enum MovementType {
+  RECEIPT
+  SALE
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  TRANSFER
+  DAMAGE
+  RETURN
+  RESERVATION
+  RELEASE
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  SENT
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum LotStatus {
+  OPEN
+  DEPLETED
+  EXPIRED
+  QUARANTINE
+}
+
+enum ShipmentStatus {
+  CREATED
+  ASSIGNED
+  PICKED_UP
+  IN_TRANSIT
+  DELIVERED
+  FAILED
+  RETURNED
+}
+
+enum CourierStatus {
+  ACTIVE
+  INACTIVE
+  OFFLINE
+}
+
+enum CartStatus {
+  ACTIVE
+  CONVERTED
+  ABANDONED
+}
+
+enum AssistantRole {
+  USER
+  ASSISTANT
+  SYSTEM
+  TOOL
+}
+
+enum ToolCallStatus {
+  SUCCESS
+  ERROR
+  DENIED
+}
+
+enum Locale {
+  FR
+  EN
+  PT
+}
+
+// ===========================================================================
+// CONFIGURATION (pays, devises, langues, taxes) — TRD §6 Configuration
+// ===========================================================================
+
+model Country {
+  id           String   @id @default(cuid())
+  code         String   @unique // ISO 3166-1 alpha-2, ex. "CI"
+  name         String
+  defaultCurrencyId String?
+  defaultCurrency Currency? @relation(fields: [defaultCurrencyId], references: [id])
+  locales      Locale[] @default([FR])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  addresses    Address[]
+  taxRules     TaxRule[]
+  originProducts Product[]
+  brands       Brand[]
+  deliveryZones DeliveryZone[]
+  paymentMethods PaymentMethod[]
+  priceLists   PriceList[]
+}
+
+model Currency {
+  id        String   @id @default(cuid())
+  code      String   @unique // ISO 4217, ex. "XOF"
+  name      String
+  symbol    String
+  minorUnits Int     @default(0) // nb de décimales (0 pour XOF)
+  countries Country[]
+  priceLists PriceList[]
+  paymentMethods PaymentMethod[]
+  deliveryRateRules DeliveryRateRule[]
+  orders     Order[]
+  carts      Cart[]
+  paymentAttempts PaymentAttempt[]
+  refunds    Refund[]
+}
+
+model Language {
+  id        String   @id @default(cuid())
+  code      String   @unique // ex. "fr"
+  name      String
+  isDefault Boolean  @default(false)
+}
+
+model TaxRule {
+  id         String   @id @default(cuid())
+  countryId  String
+  country    Country  @relation(fields: [countryId], references: [id], onDelete: Cascade)
+  name       String
+  rate       Int // taux en base 1000 (ex. 185 = 18,5 %) pour éviter les flottants
+  appliesTo  String // "all" | categoryId | productType
+  targetId   String? // category/product référencé si applicable
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+// ===========================================================================
+// IDENTITÉ & AUTORISATIONS — TRD §7.1
+// ===========================================================================
+
+model User {
+  id             String     @id @default(cuid())
+  email          String     @unique
+  phone          String?    @unique
+  passwordHash   String
+  firstName      String?
+  lastName       String?
+  status         UserStatus @default(ACTIVE)
+  emailVerified  Boolean    @default(false)
+  phoneVerified  Boolean    @default(false)
+  twoFactorEnabled Boolean  @default(false)
+  twoFactorSecret   String?
+  lastLoginAt    DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  roles          UserRole[]
+  sessions       Session[]
+  addresses      Address[]
+  carts          Cart[]
+  orders         Order[]              @relation("OrderOwner")
+  auditLogs      AuditLog[]          @relation("AuditActor")
+  stockMovements StockMovement[]     @relation("MovementActor")
+  orderHistories OrderStatusHistory[] @relation("OrderHistoryActor")
+  purchaseOrders PurchaseOrder[]     @relation("PurchaseOrderCreator")
+  goodsReceipts  GoodsReceipt[]      @relation("GoodsReceiptCreator")
+  mediaAssets    MediaAsset[]        @relation("MediaUploader")
+  pageVersions   PageVersion[]       @relation("PageVersionAuthor")
+  assistantSessions AssistantSession[]
+  assistantSettings AssistantSetting[] @relation("AssistantSettingUpdater")
+  siteSettings      SiteSetting[]      @relation("SiteSettingUpdater")
+  couponsRedeemed CouponRedemption[]
+  courier        Courier?
+}
+
+model Role {
+  id          String  @id @default(cuid())
+  code        String  @unique // SUPER_ADMIN, ADMIN, PRODUCT_MANAGER...
+  label       String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id          String  @id @default(cuid())
+  code        String  @unique // products:read, orders:refund...
+  description String?
+  createdAt   DateTime @default(now())
+  roles       RolePermission[]
+}
+
+model UserRole {
+  userId    String
+  roleId    String
+  assignedAt DateTime @default(now())
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+}
+
+model Session {
+  id         String    @id @default(cuid())
+  userId     String
+  tokenHash  String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  ipHash     String?
+  userAgent  String?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Address {
+  id            String   @id @default(cuid())
+  userId        String
+  label         String // "Domicile", "Bureau"...
+  recipient     String
+  phone         String
+  countryId     String
+  city          String
+  district      String?
+  addressLine   String
+  latitude      Float?
+  longitude     Float?
+  instructions  String?
+  isDefault     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  country       Country  @relation(fields: [countryId], references: [id])
+  stores        Store[]
+  @@index([userId])
+}
+
+// ===========================================================================
+// CATALOGUE — TRD §7.2
+// ===========================================================================
+
+model Category {
+  id          String         @id @default(cuid())
+  parentId    String?
+  name        String
+  slug        String         @unique
+  description String?
+  imageId     String?
+  sortOrder   Int            @default(0)
+  status      CategoryStatus @default(ACTIVE)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  parent      Category?      @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Category[]     @relation("CategoryTree")
+  products    Product[]
+  promotionTargets PromotionTarget[]
+
+  @@index([parentId])
+  @@index([status])
+}
+
+model Brand {
+  id          String      @id @default(cuid())
+  name        String
+  slug        String      @unique
+  countryId   String?
+  status      BrandStatus @default(ACTIVE)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  country     Country?    @relation(fields: [countryId], references: [id])
+  products    Product[]
+  @@index([status])
+}
+
+model Product {
+  id              String        @id @default(cuid())
+  name            String
+  slug            String        @unique
+  description     String?
+  categoryId      String
+  brandId         String?
+  originCountryId String?
+  productType     String // "food", "fresh", "household", "traditional"...
+  status          ProductStatus @default(DRAFT)
+  isLocal         Boolean       @default(false) // local africain vs importé
+  isOrganic       Boolean       @default(false) // uniquement si justifié
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  category        Category      @relation(fields: [categoryId], references: [id])
+  brand           Brand?        @relation(fields: [brandId], references: [id])
+  originCountry   Country?      @relation(fields: [originCountryId], references: [id])
+  variants        ProductVariant[]
+  images          ProductImage[]
+  attributeValues ProductAttributeValue[]
+  // Les traductions sont stockées dans ProductTranslation (table générique).
+  promotionTargets PromotionTarget[]
+
+  @@index([categoryId])
+  @@index([status])
+  @@index([productType])
+}
+
+model ProductVariant {
+  id             String        @id @default(cuid())
+  productId      String
+  sku            String        @unique
+  barcode        String?       @unique
+  unitType       String // "g","kg","ml","L","piece","custom"
+  unitValue      Float? // valeur de l'unité (ex. 1 pour 1L, 0.5 pour 0.5L)
+  unitLabel      String? // "0,5 L", "1 kg"...
+  packageType    String? // sachet, boîte, carton, bouteille, bidon, bocal
+  netQuantity    Float? // quantité nette (ex. 500)
+  netUnit        String? // unité de la quantité nette (g, ml...)
+  saleMode       VariantSaleMode @default(UNIT)
+  status         ProductStatus   @default(DRAFT)
+  // Snapshots de prix de référence (le prix effectif vit dans VariantPrice)
+  referencePricePerKg Int? // prix de référence au kg/L en unités mineures
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  product        Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  images         ProductImage[]
+  variantPrices  VariantPrice[]
+  inventoryItems InventoryItem[]
+  stockLots      StockLot[]
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  promotionTargets PromotionTarget[]
+  purchaseOrderLines PurchaseOrderLine[]
+  goodsReceiptLines GoodsReceiptLine[]
+
+  @@index([productId])
+  @@index([status])
+  @@index([barcode])
+}
+
+model ProductImage {
+  id         String   @id @default(cuid())
+  productId  String
+  variantId  String?
+  mediaId    String
+  altText    String?
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant    ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  media      MediaAsset @relation(fields: [mediaId], references: [id])
+  @@index([productId])
+  @@index([variantId])
+}
+
+model ProductAttribute {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  label     String
+  dataType  String // "string" | "number" | "boolean" | "enum"
+  createdAt DateTime @default(now())
+  values    ProductAttributeValue[]
+}
+
+model ProductAttributeValue {
+  productId    String
+  attributeId  String
+  value        String
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  attribute    ProductAttribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  @@id([productId, attributeId, value])
+  @@index([attributeId])
+}
+
+model ProductTranslation {
+  id        String   @id @default(cuid())
+  entityType String // "product" | "category" | "brand" | "variant"
+  entityId  String
+  locale    Locale
+  field     String // "name" | "description"...
+  value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([entityType, entityId, locale, field])
+  @@index([entityType, entityId])
+}
+
+// ===========================================================================
+// PRIX & PROMOTIONS — TRD §7.3 (unités mineures entières)
+// ===========================================================================
+
+model PriceList {
+  id            String   @id @default(cuid())
+  countryCode   String
+  currencyCode  String
+  name          String
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  country       Country  @relation(fields: [countryCode], references: [code], onDelete: Cascade)
+  currency      Currency @relation(fields: [currencyCode], references: [code], onDelete: Cascade)
+  variantPrices VariantPrice[]
+  @@index([countryCode, active])
+}
+
+model VariantPrice {
+  id            String   @id @default(cuid())
+  variantId     String
+  priceListId   String
+  regularPrice  Int // unités mineures
+  salePrice     Int? // unités mineures, null = pas en promo sur cette ligne
+  validFrom     DateTime?
+  validTo       DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  variant       ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  priceList     PriceList      @relation(fields: [priceListId], references: [id], onDelete: Cascade)
+  @@unique([variantId, priceListId])
+  @@index([priceListId])
+}
+
+model Promotion {
+  id        String        @id @default(cuid())
+  name      String
+  type      PromotionType
+  value     Int // pourcentage (x100) ou montant mineur selon type
+  startsAt  DateTime
+  endsAt    DateTime
+  status    ContentStatus @default(DRAFT)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  targets   PromotionTarget[]
+  coupons   Coupon[]
+}
+
+model PromotionTarget {
+  id           String   @id @default(cuid())
+  promotionId  String
+  productId    String?
+  variantId    String?
+  categoryId   String?
+  promotion    Promotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  product      Product?  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant      ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  category     Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  @@index([promotionId])
+  @@index([productId])
+  @@index([variantId])
+  @@index([categoryId])
+}
+
+model Coupon {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  promotionId    String
+  usageLimit     Int?
+  perUserLimit   Int          @default(1)
+  startsAt       DateTime
+  endsAt         DateTime
+  status         CouponStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  promotion      Promotion        @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  redemptions    CouponRedemption[]
+}
+
+model CouponRedemption {
+  id         String   @id @default(cuid())
+  couponId   String
+  userId     String
+  orderId    String
+  redeemedAt DateTime @default(now())
+  coupon     Coupon    @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  user       User      @relation(fields: [userId], references: [id])
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  @@index([couponId])
+  @@index([userId])
+  @@index([orderId])
+}
+
+// ===========================================================================
+// STOCKS, LOTS & APPROVISIONNEMENTS — TRD §7.4
+// ===========================================================================
+
+model Store {
+  id         String       @id @default(cuid())
+  name       String
+  code       String       @unique
+  addressId  String?
+  status     CategoryStatus @default(ACTIVE)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  address    Address?     @relation(fields: [addressId], references: [id])
+  warehouses Warehouse[]
+}
+
+model Warehouse {
+  id        String       @id @default(cuid())
+  storeId   String
+  name      String
+  status    CategoryStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  store            Store             @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  inventoryItems   InventoryItem[]
+  stockLots        StockLot[]
+  purchaseOrders   PurchaseOrder[]
+}
+
+model InventoryItem {
+  id            String   @id @default(cuid())
+  variantId     String
+  warehouseId   String
+  onHand        Int      @default(0)
+  reserved      Int      @default(0)
+  damaged       Int      @default(0)
+  updatedAt     DateTime @updatedAt
+
+  variant       ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  warehouse     Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  movements     StockMovement[]
+  @@unique([variantId, warehouseId])
+  @@index([warehouseId])
+}
+
+model StockMovement {
+  id               String       @id @default(cuid())
+  inventoryItemId  String
+  movementType     MovementType
+  quantity         Int // signé logiquement selon le type
+  reason           String?
+  referenceType    String? // "order","purchase_order","adjustment"...
+  referenceId      String?
+  actorId          String?
+  createdAt        DateTime     @default(now())
+
+  inventoryItem    InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  actor            User?         @relation("MovementActor", fields: [actorId], references: [id])
+  @@index([inventoryItemId])
+  @@index([referenceType, referenceId])
+}
+
+model StockLot {
+  id                String    @id @default(cuid())
+  variantId         String
+  warehouseId       String
+  lotCode           String
+  receivedAt        DateTime  @default(now())
+  expiryDate        DateTime?
+  quantityReceived  Int
+  quantityRemaining Int
+  status            LotStatus @default(OPEN)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  variant           ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  warehouse         Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  goodsReceiptLines GoodsReceiptLine[]
+  @@index([variantId, warehouseId])
+  @@index([expiryDate])
+}
+
+model Supplier {
+  id        String        @id @default(cuid())
+  name      String
+  phone     String?
+  email     String?
+  address   String?
+  status    CategoryStatus @default(ACTIVE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  purchaseOrders PurchaseOrder[]
+}
+
+model PurchaseOrder {
+  id           String             @id @default(cuid())
+  supplierId   String
+  warehouseId  String
+  status       PurchaseOrderStatus @default(DRAFT)
+  expectedAt   DateTime?
+  createdById  String
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  supplier      Supplier          @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  warehouse     Warehouse         @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  creator       User              @relation("PurchaseOrderCreator", fields: [createdById], references: [id])
+  lines         PurchaseOrderLine[]
+  goodsReceipts GoodsReceipt[]
+}
+
+model PurchaseOrderLine {
+  id                String   @id @default(cuid())
+  purchaseOrderId   String
+  variantId         String
+  quantity          Int
+  unitCost          Int // unités mineures
+  createdAt         DateTime @default(now())
+
+  purchaseOrder     PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  variant           ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+}
+
+model GoodsReceipt {
+  id             String   @id @default(cuid())
+  purchaseOrderId String
+  receivedById   String
+  receivedAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  purchaseOrder  PurchaseOrder    @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  receiver       User             @relation("GoodsReceiptCreator", fields: [receivedById], references: [id])
+  lines          GoodsReceiptLine[]
+}
+
+model GoodsReceiptLine {
+  id                String   @id @default(cuid())
+  goodsReceiptId    String
+  variantId         String
+  lotId             String?
+  quantityReceived  Int
+  createdAt         DateTime @default(now())
+
+  goodsReceipt      GoodsReceipt    @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
+  variant           ProductVariant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  lot               StockLot?       @relation(fields: [lotId], references: [id])
+}
+
+// ===========================================================================
+// PANIER & COMMANDES — TRD §7.5 (instantanés figés à l'achat)
+// ===========================================================================
+
+model Cart {
+  id            String      @id @default(cuid())
+  userId        String?
+  currencyCode  String
+  status        CartStatus  @default(ACTIVE)
+  anonymousId   String? // panier invité
+  updatedAt     DateTime    @updatedAt
+
+  user          User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items         CartItem[]
+  currency      Currency    @relation(fields: [currencyCode], references: [code], onDelete: Cascade)
+  @@index([userId])
+  @@index([anonymousId])
+}
+
+model CartItem {
+  id              String   @id @default(cuid())
+  cartId          String
+  variantId       String
+  quantity        Int
+  selectedUnitPrice Int? // copie du prix au moment de l'ajout (unités mineures)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  cart            Cart          @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant         ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  @@index([cartId])
+}
+
+model Order {
+  id                String      @id @default(cuid())
+  orderNumber       String      @unique
+  userId            String?
+  status            OrderStatus @default(DRAFT)
+  currencyCode      String
+  subtotal          Int         @default(0)
+  discountTotal     Int         @default(0)
+  deliveryFee       Int         @default(0)
+  taxTotal          Int         @default(0)
+  grandTotal        Int         @default(0)
+  addressSnapshot   Json?
+  couponCode        String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  user              User?       @relation("OrderOwner", fields: [userId], references: [id])
+  currency          Currency    @relation(fields: [currencyCode], references: [code], onDelete: Cascade)
+  items             OrderItem[]
+  statusHistory     OrderStatusHistory[]
+  shipments         Shipment[]
+  invoices          Invoice[]
+  returns           Return[]
+  paymentAttempts   PaymentAttempt[]
+  couponRedemptions CouponRedemption[]
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model OrderItem {
+  id                   String   @id @default(cuid())
+  orderId              String
+  variantId            String
+  productNameSnapshot  String
+  skuSnapshot          String
+  quantity             Int
+  unitPrice            Int // unités mineures, figé à l'achat
+  lineTotal            Int
+  selectedUnitSnapshot String? // "0,5 L", "1 kg"...
+  createdAt            DateTime @default(now())
+
+  order                Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant              ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  @@index([orderId])
+}
+
+model OrderStatusHistory {
+  id         String      @id @default(cuid())
+  orderId    String
+  oldStatus  OrderStatus?
+  newStatus  OrderStatus
+  actorId    String?
+  note       String?
+  createdAt  DateTime    @default(now())
+
+  order      Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  actor      User?       @relation("OrderHistoryActor", fields: [actorId], references: [id])
+  @@index([orderId])
+}
+
+model Invoice {
+  id              String   @id @default(cuid())
+  orderId         String
+  invoiceNumber   String   @unique
+  storageKey      String // clé d'objet signée (TRD §14)
+  issuedAt        DateTime @default(now())
+
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  @@index([orderId])
+}
+
+model Return {
+  id          String      @id @default(cuid())
+  orderId     String
+  reason      String?
+  status      OrderStatus @default(DRAFT)
+  requestedAt DateTime    @default(now())
+
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  @@index([orderId])
+}
+
+// ===========================================================================
+// PAIEMENTS — TRD §7.6 (aucune donnée sensible stockée)
+// ===========================================================================
+
+model PaymentMethod {
+  id            String          @id @default(cuid())
+  provider      PaymentProvider
+  countryCode   String
+  currencyCode  String
+  enabled       Boolean         @default(false)
+  displayName   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  country       Country  @relation(fields: [countryCode], references: [code], onDelete: Cascade)
+  currency      Currency @relation(fields: [currencyCode], references: [code], onDelete: Cascade)
+  attempts      PaymentAttempt[]
+  @@index([countryCode, enabled])
+}
+
+model PaymentAttempt {
+  id                String          @id @default(cuid())
+  orderId           String
+  paymentMethodId   String
+  provider          PaymentProvider
+  providerReference String?
+  amount            Int // unités mineures
+  currencyCode      String
+  status            PaymentStatus   @default(PENDING)
+  initiatedAt       DateTime        @default(now())
+  completedAt       DateTime?
+  createdAt         DateTime        @default(now())
+
+  order             Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method            PaymentMethod   @relation(fields: [paymentMethodId], references: [id])
+  currency          Currency        @relation(fields: [currencyCode], references: [code], onDelete: Cascade)
+  events            PaymentEvent[]
+  refunds           Refund[]
+  @@unique([provider, providerReference])
+  @@index([orderId])
+  @@index([status])
+}
+
+model PaymentEvent {
+  id                 String   @id @default(cuid())
+  paymentAttemptId   String
+  providerEventId    String?
+  eventType          String
+  payloadHash        String
+  receivedAt         DateTime @default(now())
+  processedAt        DateTime?
+
+  paymentAttempt     PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Cascade)
+  @@unique([paymentAttemptId, providerEventId])
+  @@index([paymentAttemptId])
+  @@index([providerEventId])
+}
+
+model Refund {
+  id                  String        @id @default(cuid())
+  paymentAttemptId    String
+  amount              Int // unités mineures
+  reason              String?
+  status              PaymentStatus @default(PENDING)
+  providerReference   String?
+  createdAt           DateTime      @default(now())
+
+  paymentAttempt      PaymentAttempt @relation(fields: [paymentAttemptId], references: [id], onDelete: Cascade)
+  currency            Currency?      @relation(fields: [currencyCode], references: [code])
+  currencyCode        String?
+  @@index([paymentAttemptId])
+}
+
+// ===========================================================================
+// LIVRAISON — TRD §7.7
+// ===========================================================================
+
+model DeliveryZone {
+  id            String   @id @default(cuid())
+  countryCode   String
+  city          String
+  district      String?
+  rule          String? // JSON ou expression de zone
+  status        CategoryStatus @default(ACTIVE)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  country       Country           @relation(fields: [countryCode], references: [code], onDelete: Cascade)
+  rateRules     DeliveryRateRule[]
+  slots         DeliverySlot[]
+  shipments     Shipment[]
+  @@index([countryCode, city])
+}
+
+model DeliveryMethod {
+  id        String       @id @default(cuid())
+  code      String       @unique
+  label     String
+  mode      DeliveryMode
+  status    CategoryStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  rateRules DeliveryRateRule[]
+  shipments Shipment[]
+}
+
+model DeliveryRateRule {
+  id           String   @id @default(cuid())
+  zoneId       String
+  methodId     String
+  minOrder     Int? // unités mineures
+  maxWeight    Float?
+  fee          Int // unités mineures
+  currencyCode String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  zone         DeliveryZone   @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+  method       DeliveryMethod @relation(fields: [methodId], references: [id], onDelete: Cascade)
+  currency     Currency       @relation(fields: [currencyCode], references: [code])
+  @@index([zoneId, methodId])
+}
+
+model DeliverySlot {
+  id               String   @id @default(cuid())
+  zoneId           String
+  startsAt         DateTime
+  endsAt           DateTime
+  capacity         Int      @default(1)
+  reservedCapacity Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  zone             DeliveryZone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+  shipments        Shipment[]
+  @@index([zoneId, startsAt])
+}
+
+model Shipment {
+  id            String         @id @default(cuid())
+  orderId       String
+  methodId      String
+  zoneId        String
+  courierId     String?
+  slotId        String?
+  status        ShipmentStatus @default(CREATED)
+  trackingCode  String?        @unique
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method        DeliveryMethod @relation(fields: [methodId], references: [id])
+  zone          DeliveryZone   @relation(fields: [zoneId], references: [id])
+  courier       Courier?       @relation(fields: [courierId], references: [id])
+  slot          DeliverySlot?  @relation(fields: [slotId], references: [id])
+  events        ShipmentEvent[]
+  @@index([orderId])
+  @@index([courierId])
+  @@index([status])
+}
+
+model ShipmentEvent {
+  id         String   @id @default(cuid())
+  shipmentId String
+  status     ShipmentStatus
+  note       String?
+  latitude   Float?
+  longitude  Float?
+  createdAt  DateTime @default(now())
+
+  shipment   Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  @@index([shipmentId])
+}
+
+model Courier {
+  id        String        @id @default(cuid())
+  userId    String        @unique
+  phone     String?
+  status    CourierStatus @default(OFFLINE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shipments Shipment[]
+}
+
+// ===========================================================================
+// CMS & MÉDIAS — TRD §7.8 (publication par versions immuables)
+// ===========================================================================
+
+model Page {
+  id                   String        @id @default(cuid())
+  slug                 String        @unique
+  title                String
+  status               ContentStatus @default(DRAFT)
+  locale               Locale        @default(FR)
+  publishedVersionId   String?       @unique
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  versions             PageVersion[] @relation("PageVersions")
+  publishedVersion     PageVersion?  @relation("PublishedVersion", fields: [publishedVersionId], references: [id])
+  @@index([status, locale])
+  @@index([slug, locale])
+}
+
+model PageVersion {
+  id            String   @id @default(cuid())
+  pageId        String
+  versionNumber Int
+  contentJson   Json
+  createdById   String
+  createdAt     DateTime @default(now())
+  publishedAt   DateTime?
+
+  page          Page     @relation("PageVersions", fields: [pageId], references: [id], onDelete: Cascade)
+  publishedPage Page?    @relation("PublishedVersion")
+  author        User     @relation("PageVersionAuthor", fields: [createdById], references: [id])
+  @@unique([pageId, versionNumber])
+  @@index([pageId])
+}
+
+model Menu {
+  id        String        @id @default(cuid())
+  code      String // "main", "footer"...
+  locale    Locale        @default(FR)
+  status    CategoryStatus @default(ACTIVE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  items     MenuItem[]
+  @@unique([code, locale])
+}
+
+model MenuItem {
+  id        String   @id @default(cuid())
+  menuId    String
+  parentId  String?
+  label     String
+  url       String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  menu      Menu      @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  parent    MenuItem? @relation("MenuItemTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  MenuItem[] @relation("MenuItemTree")
+  @@index([menuId])
+}
+
+model MediaAsset {
+  id          String   @id @default(cuid())
+  storageKey  String
+  mimeType    String
+  sizeBytes   Int
+  altText     String?
+  uploadedById String?
+  createdAt   DateTime @default(now())
+
+  uploader    User?    @relation("MediaUploader", fields: [uploadedById], references: [id])
+  productImages ProductImage[]
+  campaignBanners CampaignBanner[]
+}
+
+model SiteSetting {
+  id         String   @id @default(cuid())
+  key        String   @unique
+  valueJson  Json
+  updatedById String?
+  updatedAt  DateTime @updatedAt
+
+  updater    User?    @relation("SiteSettingUpdater", fields: [updatedById], references: [id])
+}
+
+model CampaignBanner {
+  id         String   @id @default(cuid())
+  title      String
+  mediaId    String
+  targetUrl  String?
+  startsAt   DateTime?
+  endsAt     DateTime?
+  status     ContentStatus @default(DRAFT)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  media      MediaAsset @relation(fields: [mediaId], references: [id])
+  @@index([status])
+}
+
+// ===========================================================================
+// ASSISTANT & AUDIT — TRD §7.9
+// ===========================================================================
+
+model AssistantSetting {
+  id               String   @id @default(cuid())
+  name             String
+  enabled          Boolean  @default(false)
+  configurationJson Json
+  updatedById      String?
+  updatedAt        DateTime @updatedAt
+
+  updater          User?    @relation("AssistantSettingUpdater", fields: [updatedById], references: [id])
+}
+
+model AssistantSession {
+  id                 String    @id @default(cuid())
+  userId             String?
+  anonymousSessionId String?
+  createdAt          DateTime  @default(now())
+  closedAt           DateTime?
+
+  user               User?     @relation(fields: [userId], references: [id])
+  messages           AssistantMessage[]
+  toolCalls          AssistantToolCall[]
+  @@index([userId])
+  @@index([anonymousSessionId])
+}
+
+model AssistantMessage {
+  id        String        @id @default(cuid())
+  sessionId String
+  role      AssistantRole
+  content   String
+  createdAt DateTime      @default(now())
+
+  session   AssistantSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@index([sessionId])
+}
+
+model AssistantToolCall {
+  id           String        @id @default(cuid())
+  sessionId    String
+  toolName     String
+  argumentsJson Json
+  resultStatus ToolCallStatus @default(SUCCESS)
+  createdAt    DateTime      @default(now())
+
+  session      AssistantSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@index([sessionId])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  actorId       String?
+  action        String // "product.create", "page.publish"...
+  resourceType  String
+  resourceId    String
+  beforeJson    Json?
+  afterJson     Json?
+  ipHash        String?
+  createdAt     DateTime @default(now())
+
+  actor         User?    @relation("AuditActor", fields: [actorId], references: [id])
+  @@index([resourceType, resourceId])
+  @@index([actorId])
+  @@index([createdAt])
+}
